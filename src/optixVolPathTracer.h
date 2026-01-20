@@ -69,10 +69,6 @@ constexpr OptixPayloadTypeID PAYLOAD_TYPE_RADIANCE = OPTIX_PAYLOAD_TYPE_ID_0;
     X(float3,   attenuation,            TRACE_CALLER_READ_WRITE,    CH_READ_WRITE,  MS_NONE,    ##__VA_ARGS__)    \
     X(unsigned, seed,                   TRACE_CALLER_READ_WRITE,    CH_READ_WRITE,  MS_NONE,    ##__VA_ARGS__)    \
     X(int,      depth,                  TRACE_CALLER_READ_WRITE,    CH_READ_WRITE,  MS_NONE,    ##__VA_ARGS__)    \
-    X(unsigned, image_index,            TRACE_CALLER_READ_WRITE,    CH_READ_WRITE,  MS_NONE,    ##__VA_ARGS__)    \
-    X(unsigned, num_params_hit,         TRACE_CALLER_READ_WRITE,    CH_READ_WRITE,  MS_NONE,    ##__VA_ARGS__)    \
-    X(float3,   sensor_importance,      TRACE_CALLER_READ_WRITE,    CH_READ_WRITE,  MS_NONE,    ##__VA_ARGS__)    \
-    X(bool,     sample_X_n,             TRACE_CALLER_READ_WRITE,    CH_READ,        MS_NONE,    ##__VA_ARGS__)    \
     /* Output fields: CH/MS write, caller reads */                                                                \
     X(float3,   emitted,                TRACE_CALLER_READ,          CH_WRITE,       MS_WRITE,   ##__VA_ARGS__)    \
     X(float3,   radiance,               TRACE_CALLER_READ,          CH_WRITE,       MS_WRITE,   ##__VA_ARGS__)    \
@@ -107,24 +103,11 @@ struct DirectionalLight
     float3 emission;
 };
 
-struct EdgeInfo
-{
-    int v0_idx;     // First vertex index of the edge
-    int v1_idx;     // Second vertex index of the edge
-    int tri1_idx;   // First adj. triangle index (always present)
-    int tri2_idx;   // Second adj. triangle index (-1 if boundary edge)
-    float3 normal1; // Normal of first triangle
-    float3 normal2; // Normal of second triangle (zero if boundary)
-};
-
 struct Params
 {
     unsigned int launch_seed;
     float4 *accum_buffer;
     uchar4 *frame_buffer;
-    uchar4 *gradient_buffer;
-    float4 *frame_buffer_radiance;
-    float4 *gradient_buffer_radiance;
     unsigned int width;
     unsigned int height;
     unsigned int samples_per_launch;
@@ -138,24 +121,7 @@ struct Params
     DirectionalLight directional_light;
     OptixTraversableHandle handle;
 
-    float3 parameter;
-    float epsilon; // Finite difference epsilon for gradient computation
-
-    EdgeInfo *edges;
-    unsigned int num_edges;
-    float4 *vertices;
-    float4 *vertices_deformed;
-    unsigned int num_vertices;
-
-    // per-ray shader buffer (when payload gets too large to fit; limited to 32)
-    float3 *x_N;
-    float3 *x_N_normal;
-    float3 *x_N_f;
-    bool *x_N_mask;
-    float *pdf_throughput;
-    float *pdf_radiance;
-    float3 *gradient_throughput;
-    float3 *gradient_radiance;
+    float4 *vertices; // Vertex data for mesh
 };
 
 //------------------------------------------------------------------------------
@@ -188,10 +154,6 @@ struct PathTracerState
     // Mesh data on device
     CUdeviceptr d_vertices = 0;
     size_t d_vertices_size = 0;
-    CUdeviceptr d_edges = 0;
-    size_t d_edges_size = 0;
-    CUdeviceptr d_vertices_deformed = 0;
-    size_t d_vertices_deformed_size = 0;
 
     // CUDA stream
     CUstream stream = 0;
@@ -210,7 +172,6 @@ struct HitGroupData
 {
     float3 emission_color;
     float3 diffuse_color;
-    bool is_parameter;
 };
 
 //------------------------------------------------------------------------------
