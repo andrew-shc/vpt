@@ -332,12 +332,12 @@ void initLaunchParams(PathTracerState &state, int32_t samples_per_launch)
     // Initialize volumetric path tracing parameters
     // sigma_a: absorption coefficient (controls how quickly light is absorbed)
     // For Cornell box (~550 units), use small values. Mean free path ≈ 1/sigma_t
-    state.params.sigma_a = make_float3(0.00005f, 0.00005f, 0.00005f);
+    state.params.sigma_a = make_float3(0.00002f, 0.00002f, 0.00002f);
     // rho: single-scattering albedo in [0, 1), probability of scattering vs absorption
     // rho = sigma_s / sigma_t. Higher = more scattering, less absorption.
     // sigma_s = rho / (1 - rho) * sigma_a
     // With rho=0.9, sigma_a=0.002: sigma_s=0.018, sigma_t=0.02, mean free path=50 units
-    state.params.rho = make_float3(0.94f, 0.94f, 0.94f);
+    state.params.rho = make_float3(0.93f, 0.93f, 0.93f);
     // Russian roulette survival probability
     state.params.rr_q = 0.95f;
 
@@ -659,7 +659,7 @@ int main(int argc, char *argv[])
     state.params.height = 1080;
     sutil::CUDAOutputBufferType output_buffer_type = sutil::CUDAOutputBufferType::CUDA_DEVICE;
 
-    int32_t SAMPLES_PER_LAUNCH = 512;
+    int32_t SAMPLES_PER_LAUNCH = 512 * 512;
 
     //
     // Parse command line options
@@ -702,10 +702,10 @@ int main(int argc, char *argv[])
 
         std::cout << "Rendering " << num_frames << " frames..." << std::endl;
 
-        for (int frame = 0; frame < num_frames; ++frame)
+        for (int frame = 56; frame < num_frames; ++frame)
         {
             // Calculate rotation angle
-            const float angle = (2.0f * M_PIf) * frame / num_frames + M_PIf / 4;
+            const float angle = (2.0f * M_PIf) * frame / num_frames - 3.0f * M_PIf / 4;
 
             // Calculate new camera position rotating around scene center
             const float3 eye = make_float3(

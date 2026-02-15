@@ -53,17 +53,40 @@ def create_gif(input_dir="../output", output_file="../output/animation.gif", dur
     # Create output directory if needed
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     
-    # Save as animated GIF
+    # Save as animated GIF with improved quantization and dithering
     try:
-        images[0].save(
+        # Convert first image to P mode with optimized palette and dithering
+        first_img = images[0].convert('RGB')  # Ensure RGB mode first
+        
+        # Create optimized palette using median cut quantization
+        first_img_p = first_img.quantize(
+            colors=256,           # Maximum colors for GIF
+            method=Image.Quantize.MEDIANCUT,  # Better color selection
+            dither=Image.Dither.FLOYDSTEINBERG  # Add dithering to reduce banding
+        )
+        
+        # Convert all other images to use the same palette
+        converted_images = [first_img_p]
+        for img in images[1:]:
+            rgb_img = img.convert('RGB')
+            # Use the same palette as the first image
+            converted_img = rgb_img.quantize(
+                palette=first_img_p,
+                dither=Image.Dither.FLOYDSTEINBERG
+            )
+            converted_images.append(converted_img)
+        
+        converted_images[0].save(
             output_path,
             save_all=True,
-            append_images=images[1:],
+            append_images=converted_images[1:],
             duration=duration,
-            loop=0  # Loop forever
+            loop=0,  # Loop forever
+            optimize=True  # Enable GIF optimization
         )
         print(f"Created animated GIF: {output_path}")
         print(f"Frames: {len(images)}, Duration: {duration}ms per frame")
+        print("Applied Floyd-Steinberg dithering to reduce color banding")
         return True
     except Exception as e:
         print(f"Error creating GIF: {e}")
