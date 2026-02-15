@@ -328,6 +328,18 @@ void initLaunchParams(PathTracerState &state, int32_t samples_per_launch)
     state.params.directional_light.direction = normalize(make_float3(0.0f, -1.0f, 0.0f));
     state.params.directional_light.emission = make_float3(1.0f, 1.0f, 1.0f);
 
+    // Initialize volumetric path tracing parameters
+    // sigma_a: absorption coefficient (controls how quickly light is absorbed)
+    // For Cornell box (~550 units), use small values. Mean free path ≈ 1/sigma_t
+    state.params.sigma_a = make_float3(0.00005f, 0.00005f, 0.00005f);
+    // rho: single-scattering albedo in [0, 1), probability of scattering vs absorption
+    // rho = sigma_s / sigma_t. Higher = more scattering, less absorption.
+    // sigma_s = rho / (1 - rho) * sigma_a
+    // With rho=0.9, sigma_a=0.002: sigma_s=0.018, sigma_t=0.02, mean free path=50 units
+    state.params.rho = make_float3(0.95f, 0.95f, 0.95f);
+    // Russian roulette survival probability
+    state.params.rr_q = 0.95f;
+
     CUDA_CHECK(cudaStreamCreate(&state.stream));
     CUDA_CHECK(cudaMalloc(reinterpret_cast<void **>(&state.d_params), sizeof(Params)));
 }
@@ -546,7 +558,8 @@ void createSBT(
 
     MissRecord ms_sbt[1];
     OPTIX_CHECK(optixSbtRecordPackHeader(state.radiance_miss_group, &ms_sbt[0]));
-    ms_sbt[0].data.bg_color = make_float4(0.53f, 0.81f, 0.92f, 1.0f); // Sky blue
+    // ms_sbt[0].data.bg_color = make_float4(0.53f, 0.81f, 0.92f, 1.0f); // Sky blue
+    ms_sbt[0].data.bg_color = make_float4(0.0f, 0.0f, 0.0f, 1.0f);
 
     CUDA_CHECK(cudaMemcpy(
         reinterpret_cast<void *>(d_miss_records),

@@ -111,6 +111,40 @@ static __forceinline__ __device__ void basic_sample_hemisphere(const float u1, c
     p.z = z;
 }
 
+// Uniform spherical sampling for isotropic phase function
+static __forceinline__ __device__ float3 sample_sphere_uniform(const float u1, const float u2)
+{
+    const float z = 1.0f - 2.0f * u1; // uniform in [-1, 1]
+    const float r = sqrtf(fmaxf(0.0f, 1.0f - z * z));
+    const float phi = 2.0f * M_PIf * u2;
+    return make_float3(r * cosf(phi), r * sinf(phi), z);
+}
+
+// Sample distance from exponential distribution with rate sigma_t
+// Returns the sampled distance d ~ Exp(sigma_t)
+static __forceinline__ __device__ float sample_exponential(const float sigma_t, const float u)
+{
+    return -logf(1.0f - u) / sigma_t;
+}
+
+// Compute transmittance through homogeneous medium
+static __forceinline__ __device__ float3 transmittance(const float3 &sigma_t, const float distance)
+{
+    return make_float3(
+        expf(-sigma_t.x * distance),
+        expf(-sigma_t.y * distance),
+        expf(-sigma_t.z * distance));
+}
+
+// Compute sigma_s from rho and sigma_a: sigma_s = rho / (1 - rho) * sigma_a
+static __forceinline__ __device__ float3 compute_sigma_s(const float3 &rho, const float3 &sigma_a)
+{
+    return make_float3(
+        rho.x / (1.0f - rho.x) * sigma_a.x,
+        rho.y / (1.0f - rho.y) * sigma_a.y,
+        rho.z / (1.0f - rho.z) * sigma_a.z);
+}
+
 static __forceinline__ __device__ void traceRadiance(
     OptixTraversableHandle handle,
     float3 ray_origin,
@@ -208,15 +242,29 @@ extern "C" __global__ void __raygen__rg()
     const float3 U = params.U;
     const float3 V = params.V;
     const float3 W = params.W;
-    const float3 W_normalized = normalize(W); // Normalized camera forward direction
+    const float3 cam_normal = normalize(W); // Camera forward direction (n)
     const uint3 idx = optixGetLaunchIndex();
     const int launch_seed = params.launch_seed;
     const unsigned int image_index = idx.y * w + idx.x;
 
     unsigned int seed = tea<4>(image_index, launch_seed);
 
+    // Volume parameters from algorithm
+    const float3 sigma_a = params.sigma_a; // Absorption coefficient
+    const float3 rho = params.rho;         // Single-scattering albedo
+
+    // Step 1: sigma_s = rho / (1 - rho) * sigma_a
+    const float3 sigma_s = compute_sigma_s(rho, sigma_a);
+
+    // Step 2: sigma_t = sigma_a + sigma_s
+    const float3 sigma_t = sigma_a + sigma_s;
+
+    // Use average sigma_t for distance sampling (monochromatic approximation)
+    const float sigma_t_avg = (sigma_t.x + sigma_t.y + sigma_t.z) / 3.0f;
+
     float3 result = make_float3(0.0f);
     int i = params.samples_per_launch;
+
     do
     {
         // The center of each pixel is at fraction (0.5,0.5)
@@ -226,45 +274,169 @@ extern "C" __global__ void __raygen__rg()
                                     (static_cast<float>(idx.x) + subpixel_jitter.x) / static_cast<float>(w),
                                     (static_cast<float>(idx.y) + subpixel_jitter.y) / static_cast<float>(h)) -
                          1.0f;
-        float3 ray_direction = normalize(d.x * U + d.y * V + W);
-        float3 ray_origin = eye;
 
-        // Cosine term between ray direction and camera forward direction
-        float cos_vignette = dot(ray_direction, W_normalized);
+        // ray_dir: direction FROM camera INTO scene (standard convention)
+        // In the algorithm's notation: ray_dir = -omega_i (since omega_i points towards sensor)
+        float3 ray_dir = normalize(d.x * U + d.y * V + W);
 
-        RadiancePRD prd;
-        prd.attenuation = make_float3(1.f) * cos_vignette;
-        prd.seed = seed;
-        prd.depth = 0;
+        // Step 5: x = x_p (sensor position)
+        float3 x = eye;
 
-        for (;;)
+        // Step 3: L_o = 0
+        float3 L_o = make_float3(0.0f);
+
+        // Step 4: beta = |omega_i · n| = |ray_dir · cam_normal| (path throughput with sensor importance)
+        float3 beta = make_float3(fabsf(dot(ray_dir, cam_normal)));
+
+        int depth = 0;
+
+        // Precompute light area once
+        const float light_area = length(cross(params.light.v1, params.light.v2));
+
+        // Step 7: while True
+        while (true)
         {
+            // Step 7.3: Trace ray to find intersection
+            RadiancePRD prd;
+            prd.attenuation = beta;
+            prd.seed = seed;
+            prd.depth = depth;
+
             traceRadiance(
                 params.handle,
-                ray_origin,
-                ray_direction,
-                0.01f, // tmin
-                1e16f, // tmax
+                x,
+                ray_dir, // Standard ray direction (into scene)
+                0.001f,
+                1e16f,
                 prd);
 
-            result += prd.emitted;
-            result += prd.radiance * prd.attenuation;
+            seed = prd.seed;
+            const float t = prd.done ? -1.0f : length(prd.origin - x); // t is undefined if ray miss
+            const bool ray_hit = !prd.done;
+            const float3 hit_normal = prd.direction; // Surface normal at hit point
+            const float3 hit_pos = prd.origin;       // Hit position
 
-            // Russian roulette using attenuation magnitude as survival probability
-            const float survival_prob = length(prd.attenuation) * 0.9;
-            const bool russian_roulette_terminate = rnd(prd.seed) > survival_prob;
+            // Direct lighting: if we hit an emissive surface, add its contribution with transmittance
+            if (ray_hit && (prd.emitted.x > 0.0f || prd.emitted.y > 0.0f || prd.emitted.z > 0.0f))
+            {
+                const float3 transmit = transmittance(sigma_t, t);
+                L_o += beta * prd.emitted * transmit;
+            }
 
-            if (prd.done || russian_roulette_terminate)
+            // Russian roulette with fixed survival probability
+            const float rr_q = params.rr_q;
+            if (rnd(seed) > rr_q)
+            {
                 break;
-
+            }
             // Compensate for Russian roulette
-            prd.attenuation /= survival_prob;
+            beta /= rr_q;
 
-            ray_origin = prd.origin;
-            ray_direction = prd.direction;
+            // Step 7.8: u ~ U[0,1)
+            const float u = rnd(seed);
 
-            ++prd.depth;
+            float3 x_prime;
+
+            // Step 7.9: if u < 0.5: do surface scattering
+            if (u < 0.5f)
+            {
+                // Step 7.9.1: if t is undefined (ray miss)
+                if (!ray_hit)
+                {
+                    // Step 7.9.2: break
+                    break;
+                }
+
+                // Step 7.9.2: x' = x + ray_dir * t (move along ray to hit point)
+                x_prime = x + ray_dir * t;
+
+                // Step 7.9.3: sample new direction ~ cosWeightedBRDF
+                const float z1 = rnd(seed);
+                const float z2 = rnd(seed);
+                float3 w_local;
+                cosine_sample_hemisphere(z1, z2, w_local);
+
+                // Transform to world space using surface normal
+                Onb onb(hit_normal);
+                onb.inverse_transform(w_local);
+                ray_dir = w_local; // New outgoing direction (into scene from surface)
+
+                // Step 7.9.4: beta *= diffuse / pi (Lambertian diffuse BSDF)
+                beta *= prd.diffuse / M_PIf;
+
+                // Step 7.9.5: beta *= exp(-sigma_t * t) (transmittance through medium)
+                beta *= transmittance(sigma_t, t);
+            }
+            // Step 7.10: else: do volumetric scattering
+            else
+            {
+                float d;
+
+                // Step 7.10.1: if t is undefined (ray miss)
+                if (!ray_hit)
+                {
+                    // Step 7.10.1.1: d ~ Exp(sigma_t)
+                    d = sample_exponential(sigma_t_avg, rnd(seed));
+
+                    // Step 7.10.1.2: beta *= 1/sigma_t (PDF still has an extra factor)
+                    beta /= sigma_t_avg;
+                }
+                // Step 7.10.2: else (ray hit)
+                else
+                {
+                    // Step 7.10.2.1: d ~ U[0, t)
+                    d = rnd(seed) * t;
+
+                    // Step 7.10.2.2: beta *= t * exp(-sigma_t * d)
+                    beta *= t * transmittance(sigma_t, d);
+                }
+
+                // Step 7.10.3: x' = x + ray_dir * d
+                x_prime = x + ray_dir * d;
+
+                // Step 7.10.4: omega_i ~ sphericalPhase (uniform sphere sampling)
+                ray_dir = sample_sphere_uniform(rnd(seed), rnd(seed));
+
+                // Step 7.10.5: beta *= sigma_s (where the actual color scattering occurs)
+                beta *= sigma_s;
+
+                // Step 7.10.6: beta *= 1 (uniform sampling over spherical domain cancels phase function)
+                // (implicit, no operation needed)
+            }
+
+            // Step 7.11: NEE - sample light and check visibility from x'
+            const float light_u1 = rnd(seed);
+            const float light_u2 = rnd(seed);
+            const float3 y = params.light.corner + params.light.v1 * light_u1 + params.light.v2 * light_u2;
+            const float3 n_y = params.light.normal;
+
+            if (mutuallyVisible(params.handle, x_prime, y))
+            {
+                // G* = |n_y · (x' - y)| / |x' - y|^2 * exp(-sigma_t * ||y - x'||)
+                const float3 dir_to_light = x_prime - y;
+                const float dist_sq = dot(dir_to_light, dir_to_light);
+                const float dist = sqrtf(dist_sq);
+                const float3 dir_normalized = dir_to_light / dist;
+
+                const float cos_light = fabsf(dot(n_y, dir_normalized));
+                const float3 transmit = transmittance(sigma_t, dist);
+
+                // G* = geometric term with transmittance
+                const float3 G_star = make_float3(cos_light / dist_sq) * transmit;
+
+                // L_o += beta * G* * L_e * (1/A)
+                L_o += beta * G_star * params.light.emission / light_area;
+            }
+
+            // Step 7.12: x = x'
+            x = x_prime;
+
+            ++depth;
         }
+
+        // Step 8: return L_o
+        result += L_o;
+
     } while (--i);
 
     float3 accum_color = result / static_cast<float>(params.samples_per_launch);
@@ -307,58 +479,12 @@ extern "C" __global__ void __closesthit__radiance()
 
     RadiancePRD prd = optixLoadPayload<RadiancePRD, ShaderType::CLOSEST_HIT>();
 
-    if (prd.depth == 0)
-        prd.emitted = rt_data->emission_color;
-    else
-        prd.emitted = make_float3(0.0f);
-
-    unsigned int seed = prd.seed;
-    {
-        const float z1 = rnd(seed);
-        const float z2 = rnd(seed);
-
-        float3 w_in;
-        cosine_sample_hemisphere(z1, z2, w_in);
-        Onb onb(N);
-        onb.inverse_transform(w_in);
-        prd.direction = w_in;
-        prd.origin = P;
-
-        float3 f = rt_data->diffuse_color;
-        prd.attenuation *= f;
-    }
-
-    const float z1 = rnd(seed);
-    const float z2 = rnd(seed);
-    prd.seed = seed;
-
-    ParallelogramLight light = params.light;
-
-    const float3 light_pos = light.corner + light.v1 * z1 + light.v2 * z2;
-
-    // Calculate properties of light sample (for area based pdf)
-    const float Ldist = length(light_pos - P);
-    const float3 L = normalize(light_pos - P);
-    const float nDl = dot(N, L);
-    const float LnDl = -dot(light.normal, L);
-
-    const float A = length(cross(light.v1, light.v2));
-
-    const bool occluded = traceOcclusion(
-        params.handle,
-        P,
-        L,
-        0.01f,          // tmin
-        Ldist - 0.01f); // tmax
-
+    // Store hit information for the volumetric path tracer
+    prd.origin = P;                        // Hit position
+    prd.direction = N;                     // Surface normal (used for cosine-weighted sampling)
+    prd.emitted = rt_data->emission_color; // Always return emission for direct hit check
+    prd.diffuse = rt_data->diffuse_color;  // Material diffuse color for BSDF
     prd.radiance = make_float3(0.0f);
-    if (!occluded && (nDl > 0.0f && LnDl > 0.0f))
-    {
-        float G = nDl * LnDl / (M_PIf * Ldist * Ldist);
-        float pdf = 1.0f / A;
-        prd.radiance = light.emission * G / pdf;
-    }
-
     prd.done = false;
 
     optixStorePayload<RadiancePRD, ShaderType::CLOSEST_HIT>(prd);

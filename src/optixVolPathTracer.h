@@ -74,6 +74,7 @@ constexpr OptixPayloadTypeID PAYLOAD_TYPE_RADIANCE = OPTIX_PAYLOAD_TYPE_ID_0;
     X(float3,   radiance,               TRACE_CALLER_READ,          CH_WRITE,       MS_WRITE,   ##__VA_ARGS__)    \
     X(float3,   origin,                 TRACE_CALLER_READ,          CH_WRITE,       MS_NONE,    ##__VA_ARGS__)    \
     X(float3,   direction,              TRACE_CALLER_READ,          CH_WRITE,       MS_NONE,    ##__VA_ARGS__)    \
+    X(float3,   diffuse,                TRACE_CALLER_READ,          CH_WRITE,       MS_NONE,    ##__VA_ARGS__)    \
     X(int,      done,                   TRACE_CALLER_READ,          CH_WRITE,       MS_WRITE,   ##__VA_ARGS__)
 // clang-format on
 
@@ -122,6 +123,11 @@ struct Params
     OptixTraversableHandle handle;
 
     float4 *vertices; // Vertex data for mesh
+
+    // Volumetric path tracing parameters
+    float3 sigma_a; // Absorption coefficient
+    float3 rho;     // Single-scattering albedo
+    float rr_q;     // Russian roulette survival probability};
 };
 
 //------------------------------------------------------------------------------
