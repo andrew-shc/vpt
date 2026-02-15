@@ -55,6 +55,7 @@
 #include "optixVolPathTracer.h"
 
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
@@ -289,7 +290,7 @@ const std::array<float3, MAT_COUNT> g_emission_colors =
         {0.0f, 0.0f, 0.0f},
         {0.0f, 0.0f, 0.0f},
         {0.0f, 0.0f, 0.0f},
-        {15.0f, 15.0f, 5.0f}, // {1.0f, 1.0f, 0.33333f}, //
+        {165.0f, 165.0f, 55.0f}, // {1.0f, 1.0f, 0.33333f}, //
     }};
 
 const std::array<float3, MAT_COUNT> g_diffuse_colors =
@@ -318,7 +319,7 @@ void initLaunchParams(PathTracerState &state, int32_t samples_per_launch)
     state.params.samples_per_launch = samples_per_launch;
     state.params.launch_seed = 0u;
 
-    state.params.light.emission = make_float3(15.0f, 15.0f, 5.0f);
+    state.params.light.emission = make_float3(165.0f, 165.0f, 55.0f);
     state.params.light.corner = make_float3(343.0f, 548.5f, 227.0f);
     state.params.light.v1 = make_float3(0.0f, 0.0f, 105.0f);
     state.params.light.v2 = make_float3(-130.0f, 0.0f, 0.0f);
@@ -336,7 +337,7 @@ void initLaunchParams(PathTracerState &state, int32_t samples_per_launch)
     // rho = sigma_s / sigma_t. Higher = more scattering, less absorption.
     // sigma_s = rho / (1 - rho) * sigma_a
     // With rho=0.9, sigma_a=0.002: sigma_s=0.018, sigma_t=0.02, mean free path=50 units
-    state.params.rho = make_float3(0.95f, 0.95f, 0.95f);
+    state.params.rho = make_float3(0.94f, 0.94f, 0.94f);
     // Russian roulette survival probability
     state.params.rr_q = 0.95f;
 
@@ -694,14 +695,42 @@ int main(int argc, char *argv[])
         updateMeshAccel(state, g_vertices);
         initLaunchParams(state, SAMPLES_PER_LAUNCH);
 
-        // Render the scene
-        auto result = render(state, output_buffer_type, 0);
+        // Render 60 frames rotating 360 degrees around Y-axis
+        const int num_frames = 60;
+        const float3 scene_center = make_float3(278.0f, 273.0f, 330.0f);
+        const float radius = 2100.0f; // Distance from center
 
-        // Save the output
-        std::string outfile("misc/output/output.png");
-        sutil::saveImage(outfile.c_str(), result.getColorBuffer(), false);
+        std::cout << "Rendering " << num_frames << " frames..." << std::endl;
 
-        std::cout << "Rendered image saved to " << outfile << std::endl;
+        for (int frame = 0; frame < num_frames; ++frame)
+        {
+            // Calculate rotation angle
+            const float angle = (2.0f * M_PIf) * frame / num_frames + M_PIf / 4;
+
+            // Calculate new camera position rotating around scene center
+            const float3 eye = make_float3(
+                scene_center.x + radius * cosf(angle),
+                scene_center.y, // Keep Y constant
+                scene_center.z + radius * sinf(angle));
+
+            // Update camera
+            camera.setEye(eye);
+            camera.setLookat(scene_center);
+            camera.setUp(make_float3(0.0f, 1.0f, 0.0f));
+            camera_changed = true;
+
+            // Render frame
+            auto result = render(state, output_buffer_type, frame);
+
+            // Save frame with zero-padded filename
+            char filename[256];
+            snprintf(filename, sizeof(filename), "misc/output/frame_%03d.png", frame);
+            sutil::saveImage(filename, result.getColorBuffer(), false);
+
+            std::cout << "Frame " << (frame + 1) << "/" << num_frames << " saved to " << filename << std::endl;
+        }
+
+        std::cout << "Animation complete! " << num_frames << " frames rendered." << std::endl;
 
         cleanupState(state);
         cleanupMeshAccel(state);
